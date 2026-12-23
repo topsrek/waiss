@@ -8,7 +8,8 @@ Inputs
   editions/*.json   one per meetup. Website fields:
                     deck   folder name of a built deck: build/<deck>/index.html + meta.json and exports/<deck>/*.png
                     parts  [{"title", "from"}]: a part starts at the slide named `from` (name without the NN- prefix)
-                           and runs until the next part
+                           and runs until the next part. Optional "sub": [{"title", "from"}] splits a part into
+                           sections (e.g. the AI Recap into Models, Security, ...), same rule inside the part
                     talks  [{"title", "speaker", "html" | "file" | "url"}]: slides people bring themselves (an HTML folder,
                            a PDF/PPT in the repo, or a link)
                     shown in the part whose title contains "Show"
@@ -60,6 +61,7 @@ def load_editions():
         start = datetime.strptime(f'{ed["datum"]} {ed["zeit"]}', "%d.%m.%Y %H:%M").replace(tzinfo=VIENNA)
         ed.update(num=num, slug=str(num), start=start, file=f.relative_to(ROOT).as_posix(), day=start.date().isoformat(),
                   luma=ed.get("anmeldung"), slides=load_slides(ed))
+        ed["subs"] = load_subs(ed)
         eds.append(ed)
     return sorted(eds, key=lambda e: e["start"])
 
@@ -86,6 +88,29 @@ def load_slides(ed):
             cur = (starts[i], [])
             out.append(cur)
         cur[1].append((i + 1, n))
+    return out
+
+
+def load_subs(ed):
+    """{part title: [(section title or None, [(index, name), ...]), ...]} for parts with "sub". Slides before the
+    first section form an untitled one."""
+    out = {}
+    for p in ed.get("parts") or []:
+        if not p.get("sub"):
+            continue
+        sl = next((sl for t, sl in ed["slides"] if t == p["title"]), [])
+        starts = {}
+        for q in p["sub"]:
+            hit = [j for j, (_, n) in enumerate(sl) if n.split("-", 1)[1] == q["from"]]
+            if not hit:
+                sys.exit(f'{ed["edition"]}: section "{q["title"]}" starts at "{q["from"]}", not a slide of "{p["title"]}"')
+            starts[hit[0]] = q["title"]
+        groups = []
+        for j, s in enumerate(sl):
+            if j in starts or not groups:
+                groups.append((starts.get(j), []))
+            groups[-1][1].append(s)
+        out[p["title"]] = groups
     return out
 
 
@@ -231,19 +256,43 @@ def slides_panel(ed, pre="", head=True):
     if talks and not any("show" in t.lower() for t, _ in parts):
         parts.append(("Show & Tell", []))
     blocks = []
-    for k, (title, sl) in enumerate(parts, 1):
-        thumbs = "".join(
-            f'<li><a href="{s}/#{i}" target="_blank" rel="noopener" aria-label="{esc(title)}, slide {i}">'
+
+    def thumbs_of(sl, label):
+        return "".join(
+            f'<li><a href="{s}/#{i}" target="_blank" rel="noopener" aria-label="{esc(label)}, slide {i}">'
             f'<img src="{s}/slides/{n}.webp" width="480" height="270" loading="lazy" decoding="async" alt="">'
             f'<span class="sn">{i:02d}</span></a></li>' for i, n in sl)
-        if "show" in title.lower():
-            for t in talks:
-                href = talk_href(s, t)
-                thumbs += (f'<li class="talk"><a href="{esc(href)}" target="_blank" rel="noopener">'
-                           f'<span class="eyebrow">Talk</span><strong>{esc(t["title"])}</strong>'
-                           f'<span>{esc(t.get("speaker", ""))}</span><span class="sn">{talk_kind(t)}&#8599;</span></a></li>')
-        count = len(sl) + (len(talks) if "show" in title.lower() else 0)
-        start = f'<a class="lnk" href="{s}/#{sl[0][0]}" target="_blank" rel="noopener">Present from here{ARROW}</a>' if sl else ""
+
+    def present(i, cls="lnk"):
+        return f'<a class="{cls}" href="{s}/#{i}" target="_blank" rel="noopener">Present from here{ARROW}</a>'
+
+    talk_tiles = "".join(
+        f'<li class="talk"><a href="{esc(talk_href(s, t))}" target="_blank" rel="noopener">'
+        f'<span class="eyebrow">Talk</span><strong>{esc(t["title"])}</strong>'
+        f'<span>{esc(t.get("speaker", ""))}</span><span class="sn">{talk_kind(t)}&#8599;</span></a></li>' for t in talks)
+
+    for k, (title, sl) in enumerate(parts, 1):
+        tiles, n_talks = (talk_tiles, len(talks)) if "show" in title.lower() else ("", 0)
+        count = len(sl) + n_talks
+        subs = (ed.get("subs") or {}).get(title)
+        if subs:
+            ids = [f"slides-{ed['slug']}-{k}-{j}" for j in range(1, len(subs) + 1)]
+            nav = "".join(f'<li><a href="#{a}">{esc(t)}<span>{len(ss)}</span></a></li>'
+                          for a, (t, ss) in zip(ids, subs) if t)
+            body = f'<ul class="subnav" aria-label="{esc(title)} sections">{nav}</ul>' + "".join(
+                f'<div class="sect" id="{a}" role="group" aria-label="{esc(t or title)}">'
+                + (f'<div class="sub-head"><h4>{esc(t)}</h4><span class="c">{len(ss)} {"slide" if len(ss) == 1 else "slides"}'
+                   f'</span>{present(ss[0][0])}</div>' if t else "")
+                + f'<ul class="thumbs">{thumbs_of(ss, f"{title}: {t}" if t else title)}</ul></div>'
+                for a, (t, ss) in zip(ids, subs))
+            if tiles:  # talks people bring themselves belong to no section: after the last one
+                body += f'<ul class="thumbs">{tiles}</ul>'
+            start = present(sl[0][0])
+            blocks.append(f'<div class="part"><div class="part-head"><span class="n">{k:02d}</span><h3>{esc(title)}</h3>'
+                          f'<span class="c">{count} slides</span>{start}</div>{body}</div>')
+            continue
+        thumbs = thumbs_of(sl, title) + tiles
+        start = present(sl[0][0]) if sl else ""
         blocks.append(f'<div class="part"><div class="part-head"><span class="n">{k:02d}</span><h3>{esc(title)}</h3>'
                       f'<span class="c">{count} {"slide" if count == 1 else "slides"}</span>{start}</div>'
                       f'<ul class="thumbs">{thumbs}</ul></div>')
@@ -487,6 +536,7 @@ def slides_text(ed, raw):
     Slide 1 is drawn in the Secession lettering (SVG paths), so its text comes from the edition."""
     secs = re.findall(r'<section class="slide" data-name="([^"]+)"[^>]*>(.*?)</section>', raw, re.S)
     part_of = {n: p for p, sl in ed["slides"] for _, n in sl}
+    part_of.update({n: f"{p}: {t}" for p, g in (ed.get("subs") or {}).items() for t, sl in g if t for _, n in sl})
     s = ed["start"]
     out = [f"# WAISS {ed['edition']} – slides", "",
            f"Wiener AI Software Stammtisch · {s:%a} {s.day} {s:%b %Y}, {s:%H:%M} · {ed['ort_lang']}, {ed['adresse']}", "",
@@ -501,7 +551,7 @@ def slides_text(ed, raw):
         body = BLOCK.sub("\n", body)
         text = html.unescape(re.sub(r"<[^>]+>", " ", body))
         lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.split("\n")]
-        lines = [re.sub(r"\s*\[[a-z ]{1,16}\]", "", ln, flags=re.I) for ln in lines]  # placeholders like [xx min]
+        lines = [re.sub(r"\s*\[[a-z ]{1,16}\]", "", ln, flags=re.I) for ln in lines]  # placeholders like [Name]
         lines = [ln for ln in lines if ln and not re.fullmatch(r"WAISS · #\d+( \d+( / \d+)?)?|\[[^\]]{1,24}\]", ln)]
         if k == 1:
             lines = [NAME, f"{ed['edition']} · {ed['datum']} · {ed['zeit']} · {ed['ort_lang']}"]
@@ -519,7 +569,7 @@ def git_date(*paths):
 
 
 def sitemap(eds, today):
-    deck_src = ("tools/deck.py", "tools/deck-template.html")
+    deck_src = lambda e: (e["file"], e["file"].replace(".json", "/deck.py"), "tools/deck.py", "tools/deck-template.html")
     home = max(filter(None, [git_date("editions", "tools/site.py", "tools/site.css", "tools/site.js")]
                       # the page changes on its own the day after an edition (upcoming -> past)
                       + [(e["start"] + timedelta(days=1)).date().isoformat() for e in eds if e["day"] < today]),
@@ -527,8 +577,8 @@ def sitemap(eds, today):
     urls = [(f"{SITE}/", home)]
     for e in eds:
         if e["slides"]:
-            urls.append((f"{SITE}/{e['slug']}/", git_date(e["file"], *deck_src) or today))
-            urls.append((f"{SITE}/editions/{e['slug']}/", git_date(e["file"], *deck_src) or today))
+            urls.append((f"{SITE}/{e['slug']}/", git_date(*deck_src(e)) or today))
+            urls.append((f"{SITE}/editions/{e['slug']}/", git_date(*deck_src(e)) or today))
     urls.append((f"{SITE}/privacy/", git_date("tools/site.py") or today))
     rows = "".join(f"<url><loc>{u}</loc><lastmod>{min(d, today)}</lastmod></url>\n" for u, d in urls)
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'

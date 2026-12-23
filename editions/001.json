@@ -23,7 +23,15 @@
     },
     {
       "title": "AI Recap",
-      "from": "releases"
+      "from": "releases",
+      "sub": [
+        {"title": "Frontier models", "from": "releases"},
+        {"title": "Open weights & local", "from": "kimi-tweet"},
+        {"title": "Agents", "from": "agents"},
+        {"title": "Security", "from": "sandbox"},
+        {"title": "Politics & money", "from": "midterms"},
+        {"title": "Regulation & takeaways", "from": "ai-act"}
+      ]
     },
     {
       "title": "Show & Tell",

@@ -18,7 +18,7 @@ Every meetup starts with a ~20 min **AI recap** of the past month, followed by s
 ```
 design/canvas/   Source of truth: the design canvas files (*.dc.html) – blob, flyers, slides, wordmark
 assets/logo/     Telos Circle logo (column, wordmark, "by" lockup) as clean SVGs
-editions/        One JSON per meetup (edition, date, time, venue, sign-up link)
+editions/        One JSON per meetup (edition, date, time, venue, sign-up link) and its slides in <NNN>/deck.py
 texts/           Announcement texts per edition (WhatsApp DE/EN, Luma)
 exports/         Rendered PNGs per edition
 tools/           render.py + screenshot.js – flyers; deck.py + export-deck.js – the slide deck;
@@ -32,7 +32,7 @@ docs/brand.md    Colors, wordmark, blob parameters, layout rules
 Requirements: Python 3, Node 18+, Playwright (`npm install`, then `npx playwright install chromium`).
 
 ```bash
-cp editions/001.json editions/002.json   # edit edition, date, time, venue, link
+cp editions/001.json editions/002.json   # edit edition, date, time, venue, link; remove deck, parts, talks for now
 python3 tools/render.py editions/002.json             # -> build/002/*.html
 node tools/screenshot.js build/002 exports/002        # -> PNGs
 node tools/screenshot.js build/002 exports/002 2      # -> @2x PNGs
@@ -44,14 +44,35 @@ inline SVG, the blob becomes a `<canvas>` with the WebGL shader from `Blob.dc.ht
 
 ## Slides
 
-`python3 -X utf8 tools/deck.py` builds `build/deck/index.html`: one self-contained presentation where the
-same blob rotates and travels between slides. Arrow keys / space / click to navigate, `F` fullscreen,
-`#N` jumps to slide N. `node tools/export-deck.js` writes PNGs and the PDF fallback to `exports/deck/`
+`python3 -X utf8 tools/deck.py` builds `build/<deck>/index.html` for every edition: one self-contained presentation
+where the same blob rotates and travels between slides. Arrow keys / space / click to navigate, `F` fullscreen,
+`#N` jumps to slide N. `node tools/export-deck.js` writes PNGs and the PDF fallback to `exports/<deck>/`
 (`npm run deck` does both). Needs `pip install qrcode` for the QR codes. Layouts are the functions in
-`tools/deck.py`; links and `wifi` come from `editions/*.json`. `wifi` is off by default (`false` or missing: no WLAN tile on the
+`tools/deck.py`, an edition's slides are in `editions/<NNN>/deck.py`; links and `wifi` come from `editions/*.json`. `wifi` is off by default (`false` or missing: no WLAN tile on the
 orga slide); `{"ssid", "password"}` shows a join-the-network QR code, `true` a placeholder tile. The same
 run builds `build/master/`: every layout once with [placeholders] and no data from a real edition
 (`node tools/export-deck.js build/master exports/master`).
+
+A deck that did not change since its last export is skipped (`--force` renders it anyway); CI does the same.
+
+A new edition's deck: set `"deck": "deck-002"` in `editions/002.json` and list its slides in `editions/002/deck.py`:
+
+```python
+from functools import partial
+
+from deck import *  # the layouts and helpers of tools/deck.py
+
+SLIDES = [
+    ("orga", l_orga), ("agenda", l_agenda),
+    ("frage-neu", partial(l_frage, q="Which tool or model did you discover this month?")),
+    ("ende", l_ende),
+]
+```
+
+While working on it, build and export only that one: `python3 -X utf8 tools/deck.py editions/002.json`, then
+`node tools/export-deck.js build/deck-002 exports/deck-002`. Past decks are rebuilt from their own file, so don't overwrite
+what they read: save new chart data (Epoch, Vals) as a new file and pass it with `csv=` / `data=`. A changed layout
+in `tools/deck.py` still changes every deck that uses it.
 
 ## Website
 
@@ -69,8 +90,8 @@ npm run build          # deck + slide PNGs + site -> dist/
 | Field | Meaning |
 |---|---|
 | `anmeldung` | Luma link ("Register" while upcoming, "Luma" afterwards) |
-| `deck` | Folder name of the built deck: `build/<deck>/` and `exports/<deck>/` |
-| `parts` | `[{"title", "from"}]`: a part starts at the slide named `from` (without the `NN-` prefix) |
+| `deck` | Folder name of the built deck: `build/<deck>/` and `exports/<deck>/`. One per edition, e.g. `deck-002` (`002` is taken by the flyers); leave it out while there are no slides |
+| `parts` | `[{"title", "from"}]`: a part starts at the slide named `from` (without the `NN-` prefix). Optional `"sub": [{"title", "from"}]` splits a part into sections (the AI Recap into Frontier models, Security, ...), shown with a jump bar |
 | `talks` | `[{"title", "speaker", "html" or "file" or "url"}]`: slides people bring themselves, shown under Show & Tell |
 
 An edition is "upcoming" up to and including its day and "past" from the next day (Vienna time). The page
@@ -89,7 +110,7 @@ nginx) to the `site` branch, which Coolify on the Telos Hetzner server serves an
 Want to present something next time? Open a pull request, or email events@teloscircle.com.
 **HTML preferred**, PPT and PDF work too.
 
-- **In the WAISS look:** build your slides with the layouts in `tools/deck.py`. `npm run deck` also builds the
+- **In the WAISS look:** add your slides to `editions/<NNN>/deck.py`, with the layouts in `tools/deck.py`. `npm run deck` also builds the
   master deck (every layout once, `build/master/`, online at waiss.teloscircle.com/master/).
 - **Your own HTML deck:** put it in a folder `talks/<NNN>/<name>/` with an `index.html`.
 - Then list it in `editions/<NNN>.json`:
@@ -103,6 +124,6 @@ everything renders; once it is merged, the slides are live.
 
 ## Roadmap
 
-- [ ] One folder per edition (`editions/NNN/`) with its own deck and one sub-folder per talk, so decks of past
-      editions stay as they were and contributors don't edit the same file.
+- [x] One deck per edition (`editions/NNN/deck.py`), so decks of past editions stay as they were.
+- [ ] One sub-folder per talk in `editions/NNN/`, so contributors don't edit the same file.
 - [ ] Flyer generator for the next editions directly from `editions/*.json`.

@@ -38,8 +38,19 @@ jobs:
       - run: pip install -r requirements.txt
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - name: Build the deck and its slide images
-        run: npm run deck
+      - name: Build the decks
+        run: python -X utf8 tools/deck.py
+      # The slide images of the last run: export-deck.js renders only the decks that changed since. "Run workflow" by
+      # hand renders everything.
+      - uses: actions/cache@v6
+        with:
+          path: exports/deck*
+          key: slides-${{ hashFiles('build/*/index.html', 'tools/export-deck.js', 'package-lock.json') }}-${{ github.run_id }}
+          restore-keys: |
+            slides-${{ hashFiles('build/*/index.html', 'tools/export-deck.js', 'package-lock.json') }}-
+            slides-
+      - name: Render their slide images
+        run: node tools/export-deck.js ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
       - name: Build the site
         run: npm run site
       - uses: actions/upload-artifact@v7

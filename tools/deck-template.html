@@ -14,9 +14,12 @@ html,body{margin:0;height:100%;overflow:hidden;background:#EDEAE2;color:var(--in
 body{position:fixed;inset:0}
 #stage{position:absolute;left:50%;top:50%;width:1920px;height:1080px;margin:-540px 0 0 -960px;
   transform:scale(var(--k,1));transform-origin:50% 50%;background:var(--grad);overflow:hidden;cursor:default}
-#blob{position:absolute;left:0;top:0;width:1920px;height:1080px;display:block}
-.slide{position:absolute;left:0;top:0;width:1920px;height:1080px;opacity:0;visibility:hidden;
+#blob{position:absolute;left:0;top:0;width:1920px;height:1080px;display:block;opacity:0;transition:opacity .5s ease}
+#blob.on{opacity:1}
+/* only the slide on screen and its neighbours (.near) are laid out: all 75 at once cost an old device seconds at the start */
+.slide{display:none;position:absolute;left:0;top:0;width:1920px;height:1080px;opacity:0;visibility:hidden;
   transition:opacity .25s ease,visibility 0s .25s}
+.slide.on,.slide.near{display:block}
 .slide.on{opacity:1;visibility:visible;transition:opacity .55s ease .45s,visibility 0s}
 .abs{position:absolute}
 .mono{font-family:'IBM Plex Mono',monospace;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
@@ -39,6 +42,7 @@ h2{margin:0;font-family:'Tektur',sans-serif;font-weight:800;line-height:1.0;lett
 @keyframes rec{50%{opacity:.25}}
 .tick{display:flex;animation:tick 40s linear infinite}
 @keyframes tick{to{transform:translateX(-50%)}}
+.slide:not(.on) .rec,.slide:not(.on) .tick{animation:none}
 .tw{background:__TILE__;border-radius:36px;outline:2px solid var(--ink);outline-offset:10px;padding:40px 44px;display:flex;flex-direction:column;gap:26px}
 a.tw{color:inherit;text-decoration:none;cursor:pointer}
 .tw .head{display:flex;align-items:center;gap:20px}
@@ -68,7 +72,7 @@ html.print,html.print body{height:auto;overflow:visible;background:none}
 html.print body{position:static}
 html.print #stage{position:static;margin:0;transform:none;width:auto;height:auto;background:none;overflow:visible}
 html.print #blob,html.print .vid .play{display:none}
-html.print .slide{position:relative;opacity:1;visibility:visible;transition:none;overflow:hidden;background:var(--grad);
+html.print .slide{display:block;position:relative;opacity:1;visibility:visible;transition:none;overflow:hidden;background:var(--grad);
   break-after:page;page-break-after:always}
 html.print .slide canvas.pb{position:absolute;left:0;top:0;width:1920px;height:1080px}
 </style>
@@ -79,10 +83,11 @@ html.print .slide canvas.pb{position:absolute;left:0;top:0;width:1920px;height:1
 __SLIDES__
 </div>
 <script>
-const FS=`__FS__`;
+const BLOB=__BLOB__;
 const PRESETS=__PRESETS__;
 const W=1920,H=1080;
 const PRINT=/[?&]print\b/.test(location.search);
+const STILL=/[?&]still\b/.test(location.search);  // tools/export-deck.js: full quality however slow the GPU is
 const slides=[...document.querySelectorAll('.slide')];
 const cams=slides.map(s=>{const [z,sx,sy,r]=s.dataset.cam.split(',').map(Number);return{z,sx,sy,r};});
 const [PH,ROT,B]=PRESETS[__VARIANT__];  // one fixed shape: only its angle and the camera change
@@ -90,24 +95,33 @@ const target=c=>({rot:ROT+c.r*Math.PI/180,cam:[c.z,c.sx,c.sy]});
 const REACH=0.7;  // the blob stays within this distance of its centre at any angle (it reaches 0.65), in image heights
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-function createBlob(cv){
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// The shader takes seconds to compile on an old device. Where the browser can (KHR_parallel_shader_compile) that happens
+// in the background, so the slides are there and usable from the start and the blob fades in when it is ready.
+async function createBlob(cv){
   const gl=cv.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:false});
   if(!gl)return null;
-  const mk=(t,s)=>{const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);
-    if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.warn('[WAISS]',gl.getShaderInfoLog(sh));return sh;};
-  const p=gl.createProgram();
+  const par=gl.getExtension('KHR_parallel_shader_compile');
+  const mk=(t,s)=>{const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);return sh;};
+  const p=gl.createProgram(),fs=mk(gl.FRAGMENT_SHADER,BLOB.fs);
   gl.attachShader(p,mk(gl.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
-  gl.attachShader(p,mk(gl.FRAGMENT_SHADER,FS));gl.linkProgram(p);gl.useProgram(p);
+  gl.attachShader(p,fs);gl.linkProgram(p);
+  if(par)while(!gl.getProgramParameter(p,par.COMPLETION_STATUS_KHR)&&!gl.isContextLost())await sleep(16);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){
+    if(!gl.isContextLost())console.warn('[WAISS]',gl.getShaderInfoLog(fs)||gl.getProgramInfoLog(p));
+    return null;}
+  gl.useProgram(p);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
   const l=gl.getAttribLocation(p,'a');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0);
   const U=n=>gl.getUniformLocation(p,n);
   const res=U('uRes'),rot=U('uRot'),cam=U('uCam');
   gl.uniform4fv(U('uB[0]'),new Float32Array(B));gl.uniform1f(U('uWarp'),0.05);gl.uniform1f(U('uPhase'),PH);
-  gl.uniform1f(U('uShine'),0.8);gl.uniform1f(U('uSpike'),0.8);gl.clearColor(0,0,0,0);
+  gl.uniform1f(U('uShine'),0.8);gl.uniform1f(U('uSpike'),BLOB.spike);gl.clearColor(0,0,0,0);
+  gl.uniform3fv(U('gDir[0]'),new Float32Array(BLOB.dirs));gl.uniform4fv(U('gTip[0]'),new Float32Array(BLOB.tips));
   // The shader is expensive per pixel, so it runs only in the square around the blob (scissor), not on the whole
   // slide: on a content slide that is 1/16 of the pixels, and nothing at all while the blob is parked off the slide.
-  return{draw(s,k){
+  const b={cost:0,draw(s,k){
     const w=Math.max(1,Math.round(W*k)),h=Math.max(1,Math.round(H*k));
     if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
     const f=h/H,x=(W/2+s.cam[1]*H)*f,y=(H/2+s.cam[2]*H)*f,r=REACH*s.cam[0]*h+1;
@@ -117,7 +131,20 @@ function createBlob(cv){
     gl.enable(gl.SCISSOR_TEST);gl.scissor(x0,y0,x1-x0,y1-y0);
     gl.uniform2f(res,w,h);gl.uniform1f(rot,s.rot);gl.uniform3f(cam,s.cam[0],s.cam[1],s.cam[2]);
     gl.drawArrays(gl.TRIANGLES,0,3);}};
+  // how long this GPU takes per pixel (ms): one small blob, drawn and waited for; the first draw may still compile
+  if(!PRINT&&!STILL){
+    const s={rot:ROT,cam:[.7,0,0]},px=new Uint8Array(4),wait=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);
+    b.draw(s,.04);wait();
+    for(const k of [.06,.24]){ // the larger one only if the small one is too quick to time
+      const t0=performance.now();b.draw(s,k);wait();const ms=performance.now()-t0;
+      b.cost=Math.max(ms,.1)/area(s.cam,k);if(ms>8)break;
+    }
+  }
+  return b;
 }
+// pixels the shader runs on for a view at size k: the square around the blob, cut off at the slide's edges
+const area=([z,x,y],k)=>{const r=REACH*z,cut=(c,half)=>Math.max(0,Math.min(half,c+r)-Math.max(-half,c-r));
+  return cut(x,W/H/2)*cut(y,.5)*H*H*k*k;};
 const ready=()=>document.fonts.ready.then(()=>{document.documentElement.dataset.ready='1';});
 
 if(PRINT){
@@ -128,7 +155,7 @@ if(PRINT){
   const shots=slides.map(sl=>{const cv=document.createElement('canvas');cv.className='pb';cv.width=W;cv.height=H;
     sl.insertBefore(cv,sl.firstChild);return cv;});
   addEventListener('load',async()=>{
-    const b=createBlob(gcv);
+    const b=await createBlob(gcv);
     for(let i=0;b&&i<slides.length;i++){
       // half resolution, scaled up: the soft blob looks the same in the PDF, and 70+ slides render 4x faster
       // (on a CI runner without a GPU the full-size pass took longer than the 300 s timeout)
@@ -139,40 +166,55 @@ if(PRINT){
     ready();
   });
 }else{
-  const cv=document.getElementById('blob'),blob=createBlob(cv),stage=document.getElementById('stage');
-  let scale=1,idx=-1,cur=null,raf=0,moving=false,soft=.5;
+  const cv=document.getElementById('blob'),stage=document.getElementById('stage');
+  let blob=null,scale=1,idx=-1,cur=null,raf=0,moving=false,soft=.5;
   const quality=()=>{const dpr=Math.min(devicePixelRatio||1,1.5),cap=Math.sqrt(2.4e6/(W*H));
     return Math.max(.5,Math.min(dpr*scale,cap,1.5));};
+  // size k, or smaller if drawing the view would take this GPU longer than ms (the soft blob takes being scaled up well)
+  const within=(ms,cam,k)=>{const t=area(cam,k)*blob.cost;return t>ms?k*Math.sqrt(ms/t):k;};
+  const still=()=>Math.max(.15,within(120,cur.cam,quality()));
   // the viewport size from clientWidth/Height, not innerWidth/Height: on a phone the unscaled 1920 px stage widens
   // the layout viewport, innerWidth reports that (1155 instead of 390) and the deck stays zoomed in for good
   const vw=()=>document.documentElement.clientWidth||innerWidth,vh=()=>document.documentElement.clientHeight||innerHeight;
   const fit=()=>{scale=Math.min(vw()/W,vh()/H);stage.style.setProperty('--k',scale);
-    if(cur&&blob&&!moving)blob.draw(cur,quality());};
+    if(cur&&blob&&!moving)blob.draw(cur,still());};
   addEventListener('resize',fit);
 
-  const rest=goal=>{cancelAnimationFrame(raf);moving=false;cur=goal;blob.draw(goal,quality());};
+  const rest=goal=>{cancelAnimationFrame(raf);moving=false;cur=goal;blob.draw(goal,still());cv.classList.add('on');};
   // Turn and travel to the next slide's view. The zoom runs in log space, so the blob grows or shrinks at an even
   // pace however far apart the two sizes are. Frames in motion are drawn at reduced size (soft); if this GPU still
-  // drops frames, the next move draws smaller ones.
+  // drops frames, the next move draws smaller ones. A GPU too slow even for tiny frames gets no move, just the new view.
   function animate(from,goal){
+    const dur=800,lerp=(a,b,e)=>a+(b-a)*e,z0=Math.log(from.cam[0]),z1=Math.log(goal.cam[0]);
+    const view=e=>({rot:lerp(from.rot,goal.rot,e),cam:[Math.exp(lerp(z0,z1,e)),lerp(from.cam[1],goal.cam[1],e),lerp(from.cam[2],goal.cam[2],e)]});
+    const size=Math.min(...[0,.25,.5,.75,1].map(e=>within(10,view(e).cam,quality()*soft)));
+    if(size<.08){rest(goal);return;}
     cancelAnimationFrame(raf);moving=true;
-    const t0=performance.now(),dur=800,lerp=(a,b,e)=>a+(b-a)*e,z0=Math.log(from.cam[0]),z1=Math.log(goal.cam[0]);
+    const t0=performance.now();
     let last=t0,frames=0,slow=0;
     const step=now=>{
       const k=Math.max(0,Math.min(1,(now-t0)/dur)),e=k<.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2;
       if(k===1){if(frames>10&&slow>frames/4)soft=Math.max(.2,soft*.75);rest(goal);return;}
-      cur={rot:lerp(from.rot,goal.rot,e),cam:[Math.exp(lerp(z0,z1,e)),lerp(from.cam[1],goal.cam[1],e),lerp(from.cam[2],goal.cam[2],e)]};
-      blob.draw(cur,quality()*soft);
+      cur=view(e);
+      blob.draw(cur,size);
       frames++;if(now-last>24)slow++;last=now;
       raf=requestAnimationFrame(step);
     };
     raf=requestAnimationFrame(step);
   }
+  // the neighbours get their layout and images once the current slide has settled, so the next click has them ready
+  let later=0;
+  const near=()=>slides.forEach((s,i)=>{const on=Math.abs(i-idx)<2;
+    if(on&&!s.classList.contains('near'))s.querySelectorAll('img').forEach(m=>{if(m.decode)m.decode().catch(()=>{});});
+    s.classList.toggle('near',on);});
   function go(n,instant){
     n=Math.max(0,Math.min(slides.length-1,n));
     if(n===idx)return;
     const first=idx<0;idx=n;
-    slides.forEach((s,i)=>{s.classList.toggle('on',i===n);
+    if(!first){slides[n].classList.add('near');void slides[n].offsetWidth;} // laid out before .on, or it would not fade in
+    clearTimeout(later);if(!STILL)later=setTimeout(near,1000);
+    slides.forEach((s,i)=>{if(s.classList.contains('on')&&i!==n)s.classList.add('near'); // still fading out
+      s.classList.toggle('on',i===n);
       if(i!==n)s.querySelectorAll('.vid').forEach(w=>{const v=w.querySelector('video');w.classList.remove('on');
         if(v.src){v.pause();v.currentTime=0;}w.classList.remove('big');});});
     history.replaceState(null,'','#'+(n+1));
@@ -220,9 +262,16 @@ if(PRINT){
   });
   addEventListener('mousedown',e=>{if(e.target.closest('.vid'))e.preventDefault();}); // no focus, no text selection
   addEventListener('hashchange',()=>go((parseInt(location.hash.slice(1))||1)-1));
+  // the slide first, then the blob; a lost context (old phones drop it in the background) starts over when it is back
+  const boot=async()=>{
+    const b=await createBlob(cv);
+    if(b){blob=b;cur=null;rest(target(cams[idx]));}
+  };
+  cv.addEventListener('webglcontextlost',e=>{e.preventDefault();cancelAnimationFrame(raf);moving=false;blob=null;cv.classList.remove('on');});
+  cv.addEventListener('webglcontextrestored',boot);
   fit();
   go((parseInt(location.hash.slice(1))||1)-1,true);
-  ready();
+  requestAnimationFrame(()=>setTimeout(()=>boot().then(ready),150)); // opening WebGL can block for a while: paint first
 }
 window.DECK={count:slides.length};
 </script>

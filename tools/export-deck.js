@@ -46,7 +46,7 @@ async function exportDeck(src, dst) {
     page.on('response', (r) => { if (r.status() >= 400) failed = `${r.url()}: ${r.status()}`; });
     page.on('console', (m) => m.type() === 'warning' || m.type() === 'error' ? console.warn(m.text()) : 0);
     try {
-      await page.goto(url + suffix, { timeout: 120000 });
+      await page.goto(url + (suffix.startsWith('#') ? '?still' : '') + suffix, { timeout: 120000 });
       await page.waitForFunction(() => document.documentElement.dataset.ready === '1', null, { timeout: 300000 });
       if (failed) throw new Error(failed);
     } catch (e) {

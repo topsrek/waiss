@@ -118,7 +118,7 @@ document.querySelectorAll('[data-mail]').forEach(a => {
     const H = innerHeight, s = side(cam);
     cv.style.transform = `translate3d(${innerWidth / 2 + cam[1] * H - s / 2}px,${H / 2 - cam[2] * H - s / 2}px,0) scale(${s / BASE})`;
   };
-  const sharp = cam => Math.round(Math.max(64, Math.min(side(cam) * Math.min(devicePixelRatio || 1, 1.5), Math.sqrt(CAP))));
+  const sharp = cam => Math.round(Math.max(64, Math.min(side(cam) * Math.min(devicePixelRatio || 1, 1.5), Math.sqrt(CAP), most)));
   let soft = 0.5;                 // size of the frames drawn live while turning, relative to the sharp one
 
   const narrow = () => innerWidth / innerHeight < 1.1;
@@ -131,16 +131,24 @@ document.querySelectorAll('[data-mail]').forEach(a => {
   let cur = null, active = null, raf = 0;
 
   // How fast this GPU draws the blob, in ms per pixel: one small square, drawn and waited for. Sets how big a frame
-  // may be while turning live (about 6 ms) and how many rows go into one animation frame (about 8 ms).
-  let fast = 600, strip = 3e5;
+  // may be while turning live (about 6 ms) and how many rows go into one animation frame (about 8 ms). A very slow GPU
+  // (an old device, or none at all) would work on the sharp frame for seconds and hold up scrolling meanwhile: `most`
+  // keeps that frame under about 700 ms in total. The phones above are far from that limit.
+  let fast = 600, strip = 3e5, most = Infinity;
   const probe = () => {
-    const n = 256, t = target(null, n), px = new Uint8Array(4);
-    scene(rot0, t, 0, 4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // the first draw may still compile
-    const t0 = performance.now();
-    scene(rot0, t, 0, n); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    const c = Math.max(performance.now() - t0, 0.1) / (n * n);
-    gl.deleteTexture(t.t); gl.deleteFramebuffer(t.f);
-    fast = Math.sqrt(6 / c); strip = Math.max(5e3, Math.min(6e5, 8 / c));
+    const px = new Uint8Array(4);
+    let c = 0;
+    for (const n of [64, 256]) {           // 256 only if 64 is too quick to time
+      const t = target(null, n);
+      scene(rot0, t, 0, 4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // the first draw may still compile
+      const t0 = performance.now();
+      scene(rot0, t, 0, n); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const ms = performance.now() - t0;
+      c = Math.max(ms, 0.1) / (n * n);
+      gl.deleteTexture(t.t); gl.deleteFramebuffer(t.f);
+      if (ms > 8) break;
+    }
+    fast = Math.sqrt(6 / c); strip = Math.max(1e3, Math.min(6e5, 8 / c)); most = Math.sqrt(700 / c);
   };
 
   // the turn cache: frame k shows the blob at angle k·STEP
@@ -149,7 +157,10 @@ document.querySelectorAll('[data-mail]').forEach(a => {
     return [i % K, (i + 1) % K, x - i];
   };
   const startCache = () => {
-    const big = Math.max(...stops.map(s => sharp(goalOf(s).cam))), n = Math.round(Math.max(96, Math.min(256, 0.5 * big)));
+    // at most ~20 ms per frame (fast² px take 6 ms); a GPU that can't do 96 px in that time gets no cache: the blob only travels
+    const big = Math.max(...stops.map(s => sharp(goalOf(s).cam))), top = fast * Math.sqrt(20 / 6);
+    const n = Math.round(Math.min(top, Math.max(96, Math.min(256, 0.5 * big))));
+    if (n < 96) return;
     const slot = () => { const t = target(null, n); gl.deleteFramebuffer(t.f); t.k = -1; return t; };
     // f[k].px: frame k once complete; tg: where it is drawn; at: the frame being drawn; up: the two frames on the GPU
     cache = { n, f: Array.from({ length: K }, () => ({ px: null, y: 0 })), tg: target(null, n), at: -1, up: [slot(), slot()] };
